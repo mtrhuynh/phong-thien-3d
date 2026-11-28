@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<meta name="pt3d-ver" content="2.90.51">
+<meta name="pt3d-ver" content="2.90.54">
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" content="#2a2019">
 <link rel="apple-touch-icon" href="icon-192.png">
@@ -258,6 +258,7 @@
   </div>
   <div class="dp-btns">
     <button id="filmSaveBtn" class="dp-feed mine">💾 Lưu khung này</button>
+    <button id="filmSaveImgBtn" class="dp-feed flock">📷 Lưu ảnh khung này</button>
     <button id="filmShareBtn" class="dp-feed link">🔒 Lưu cho mọi máy</button>
   </div>
   <div id="filmHint"></div>
@@ -306,7 +307,7 @@
     </div>
   </div>
 </div>
-<div id="credit">Tượng Phật: model 3D Tripo · v2.90.51</div>
+<div id="credit">Tượng Phật: model 3D Tripo · v2.90.54</div>
 <div class="ui" id="hint" data-i18n="hint">Chạm vào sân để đi<br>Kéo để xoay góc nhìn<br>Bấm đệm trống để ngồi thiền</div>
 
 <div id="nameModal">
@@ -618,8 +619,17 @@ const skyDome = new THREE.Mesh(new THREE.SphereGeometry(160, 24, 16),
   new THREE.MeshBasicMaterial({ side: THREE.BackSide, fog: false,
     map: canvasTexture(16, 256, (g) => {
       const gr = g.createLinearGradient(0, 0, 0, 256);
-      gr.addColorStop(0, '#7fb2dd'); gr.addColorStop(0.45, '#cfe3ee');
-      gr.addColorStop(0.72, '#f7ddab'); gr.addColorStop(1, '#f2c184');
+      /* v2.90.53 (#118): sky region raised — the old #cfe3ee stop sat at ~9 deg
+         elevation and stayed near-white up to ~45 deg, so a framed shot tilted
+         up caught a flat WHITE band above the panorama (whose top edge is
+         mauve #77517b, measured from bg/hills-photo.jpg). The dome now
+         continues the panorama's own sky upward: mauve matching the photo's
+         top edge at the seam, blending to the unchanged zenith blue — the
+         pink sky reaches the zenith, so no framing angle can catch a void. */
+      gr.addColorStop(0, '#7fb2dd'); gr.addColorStop(0.16, '#93a8cd');
+      gr.addColorStop(0.28, '#7d5f88'); gr.addColorStop(0.42, '#77517b');
+      gr.addColorStop(0.55, '#c99a92'); gr.addColorStop(0.72, '#f7ddab');
+      gr.addColorStop(1, '#f2c184');
       g.fillStyle = gr; g.fillRect(0, 0, 16, 256);
     }) }));
 scene.add(skyDome);
@@ -4112,7 +4122,9 @@ function setStage(on) {
    her liking and saves it. Save: localStorage pt3d-film-v1, and share for
    everyone with the keeper code through the existing pt3d_set_layout RPC —
    the film store rides as layoutStore.__film (every layoutStore loop guards
-   on e.dup/e.fam/e.src, so the key is ignored by the layout code). */
+   on e.dup/e.fam/e.src, so the key is ignored by the layout code).
+   v2.90.54 (#130): filmSaveImage() downloads the on-screen frame as a PNG
+   (1080x1920 in TikTok 9:16 mode) — the old save-preset button is untouched. */
 const FILM_KEY = 'pt3d-film-v1';
 const FILM_NAMES = { wide: 'Toàn cảnh', medium: 'Trung cảnh', close: 'Cận mặt', ots: 'Qua vai' };
 let filmStore = {};
@@ -4291,6 +4303,40 @@ function filmSaveCurrent() {
   filmSaveLocal();
   toast('Đã lưu khung ' + FILM_NAMES[name] + ' ✓');
 }
+/* v2.90.54 (#130): download the frame on screen as a PNG file, for Tho's
+   clip stills. The WebGL canvas has no preserveDrawingBuffer, so render a
+   fresh frame and copy it synchronously into a 2D canvas in the same task
+   (drawImage reads the drawing buffer before the browser composites it).
+   TikTok 9:16 crop mode -> exactly 1080x1920; YouTube 16:9 -> 1920x1080;
+   no crop -> the viewed frame's own pixel size. The PNG is the clean 3D
+   frame only — the thirds guide and panel UI are HTML overlays and are not
+   part of the image. Filename carries the preset slug + timestamp, so it
+   never overwrites an earlier still. */
+function filmSaveImage() {
+  try {
+    renderer.render(scene, camera);
+    const src = renderer.domElement;
+    let tw = src.width, th = src.height;
+    if (FILM.crop === 'tt') { tw = 1080; th = 1920; }
+    else if (FILM.crop === 'yt') { tw = 1920; th = 1080; }
+    const cv = document.createElement('canvas');
+    cv.width = tw; cv.height = th;
+    cv.getContext('2d').drawImage(src, 0, 0, tw, th);
+    const slug = { wide: 'toan-canh', medium: 'trung-canh', close: 'can-mat', ots: 'qua-vai' }[FILM.sel] || 'khung';
+    const d = new Date(), pad = (n) => String(n).padStart(2, '0');
+    const stamp = d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds());
+    const name = 'phong-thien-' + slug + '-' + stamp + '.png';
+    cv.toBlob((blob) => {
+      if (!blob) { toast('Không lưu được ảnh, thử lại nhé'); return; }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      toast('Đã lưu ảnh ' + tw + '×' + th + ' ✓');
+    }, 'image/png');
+  } catch (e) { toast('Không lưu được ảnh, thử lại nhé'); }
+}
 async function filmSaveShared() {
   const pin = (keeperUnlocked && keeperCodeHash) ? keeperCodeHash : await askPin();
   if (!pin) return;
@@ -4314,7 +4360,7 @@ window.__stage = { STAGE, select: stageSelect, park: stagePark, hold: stageHold,
   film: { go: filmGo, preset: filmPreset, setOn: filmSetOn, setCrop: (mode) => { FILM.crop = (mode === 'yt' || mode === 'tt') ? mode : false; filmApplyCrop(); filmRefreshUI(); },
     setGuide: (on) => { FILM.guide = !!on; filmRefreshGuide(); filmRefreshUI(); },
     setPush: (on) => { FILM.pushIn = !!on; filmRefreshUI(); },
-    save: filmSaveCurrent, saveShared: filmSaveShared,
+    save: filmSaveCurrent, saveShared: filmSaveShared, saveImage: filmSaveImage,
     state: () => ({ on: FILM.on, sel: FILM.sel, guide: FILM.guide, crop: FILM.crop, pushIn: FILM.pushIn,
       slide: !!FILM.slide, store: JSON.parse(JSON.stringify(filmStore)),
       cam: [+camera.position.x.toFixed(2), +camera.position.y.toFixed(2), +camera.position.z.toFixed(2)],
@@ -4882,7 +4928,11 @@ function applyName(n) {
   document.getElementById('pName').textContent = n;
   const tag = player.userData.tag;
   if (tag) { tag.material.map = nameTag(n, 'Bậc ' + bacOf(sen)).material.map; tag.material.needsUpdate = true; }
-  syncStatsFromServer(); /* v2.90.50: rank on the server — pull this name's total */
+  /* v2.90.52 (#72a): NO rank pull here — at boot applyName runs before
+     `let sbClient` (TDZ), so the old syncStatsFromServer() call threw
+     "Cannot access 'sbClient' before initialization" as an unhandled
+     rejection on every boot for returning players. The boot-time pull
+     after sbClient creation does the same pull, so this call was redundant. */
 }
 function openNameModal() {
   nameInput.value = myName || '';
@@ -6510,6 +6560,7 @@ document.getElementById('filmCropYTBtn').addEventListener('click', () => { filmS
 document.getElementById('filmCropTTBtn').addEventListener('click', () => { filmSetOn(true); FILM.crop = FILM.crop === 'tt' ? false : 'tt'; filmApplyCrop(); filmRefreshUI(); });
 document.getElementById('filmPushBtn').addEventListener('click', () => { filmSetOn(true); FILM.pushIn = !FILM.pushIn; filmRefreshUI(); });
 document.getElementById('filmSaveBtn').addEventListener('click', () => filmSaveCurrent());
+document.getElementById('filmSaveImgBtn').addEventListener('click', () => filmSaveImage());
 document.getElementById('filmShareBtn').addEventListener('click', () => filmSaveShared());
 /* v2.90.0: verification handle (same spirit as __pt3d): lets whoever
    checks the build drive the real layout editor handlers headlessly. */
@@ -7101,7 +7152,7 @@ function makePanelDraggable(el, key) {
    fresh. The page also checks for a newer build every 2 minutes and reloads
    itself once when one exists — with the session snapshot, that update is
    invisible to the visitor (no more testing on stale builds). */
-const PT3D_VER = '2.90.51';
+const PT3D_VER = '2.90.54';
 function ptSaveSession() {
   try {
     sessionStorage.setItem('pt3d-session', JSON.stringify({
